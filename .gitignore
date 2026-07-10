@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Node
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+
+# Env / secrets
+.env
+.env.local
+.env.*.local
+
+# Data
+*.sqlite3
+postgres-data/
+redis-data/
+rabbitmq-data/
+grafana-data/
+prometheus-data/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

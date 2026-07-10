@@ -1,0 +1,148 @@
+name: campaign-intel
+
+x-backend-env: &backend-env
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://campaign:campaign@postgres:5432/campaigns
+    SYNC_DATABASE_URL: postgresql+psycopg://campaign:campaign@postgres:5432/campaigns
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: amqp://campaign:campaign@rabbitmq:5672//
+    CELERY_RESULT_BACKEND: redis://redis:6379/1
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: campaign
+      POSTGRES_PASSWORD: campaign
+      POSTGRES_DB: campaigns
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./backend/app/db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U campaign -d campaigns"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: campaign
+      RABBITMQ_DEFAULT_PASS: campaign
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: ./backend
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    <<: *backend-env
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker-crawl:
+    build: ./backend
+    command: celery -A app.workers.celery_app worker -Q crawl,discovery -c 8 -n crawl@%h --loglevel=INFO
+    <<: *backend-env
+    depends_on:
+      api:
+        condition: service_started
+
+  worker-process:
+    build: ./backend
+    command: celery -A app.workers.celery_app worker -Q process,llm,notify -c 4 -n process@%h --loglevel=INFO
+    <<: *backend-env
+    depends_on:
+      api:
+        condition: service_started
+
+  beat:
+    build: ./backend
+    command: celery -A app.workers.celery_app beat --loglevel=INFO
+    <<: *backend-env
+    depends_on:
+      api:
+        condition: service_started
+
+  flower:
+    build: ./backend
+    command: celery -A app.workers.celery_app flower --port=5555
+    <<: *backend-env
+    ports:
+      - "5555:5555"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_started
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  postgres-data:
+  redis-data:
+  rabbitmq-data:
+  prometheus-data:
+  grafana-data:
